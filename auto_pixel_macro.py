@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import sys
@@ -10,6 +11,19 @@ pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0
 pyautogui.MINIMUM_DURATION = 0
 pyautogui.MINIMUM_SLEEP = 0
+
+VK_F8 = 0x77
+VK_F9 = 0x78
+VK_ESCAPE = 0x1B
+
+user32 = ctypes.windll.user32
+
+
+def key_pressed_edge(vk_code, prev_state):
+    """눌린 순간(엣지)만 1회 True로 반환"""
+    curr = bool(user32.GetAsyncKeyState(vk_code) & 0x8000)
+    triggered = curr and not prev_state
+    return triggered, curr
 
 
 def base_dir():
@@ -91,11 +105,34 @@ def main():
     scan_delay = float(cfg.get("scan_delay", 0.005))
     tpls = load_templates()
 
-    print("3초 후 시작합니다. (중단: 마우스 좌상단 이동 또는 Ctrl+C)")
-    time.sleep(3)
-
+    running = False
     last_action = 0.0
+    prev_f8 = False
+    prev_f9 = False
+    prev_esc = False
+
+    print("대기 중: [F8] 시작 / [F9] 일시정지 / [ESC] 종료 (비상: 마우스 좌상단)")
+
     while True:
+        trig_f8, prev_f8 = key_pressed_edge(VK_F8, prev_f8)
+        trig_f9, prev_f9 = key_pressed_edge(VK_F9, prev_f9)
+        trig_esc, prev_esc = key_pressed_edge(VK_ESCAPE, prev_esc)
+
+        if trig_esc:
+            print("[종료] ESC 입력됨")
+            break
+        if trig_f8 and not running:
+            running = True
+            last_action = 0.0
+            print("[실행] F8 입력됨 - 무한 루프 시작")
+        if trig_f9 and running:
+            running = False
+            print("[정지] F9 입력됨 - 대기 상태로 전환")
+
+        if not running:
+            time.sleep(0.05)
+            continue
+
         now = time.perf_counter()
         if now - last_action < cooldown:
             time.sleep(0.001)
