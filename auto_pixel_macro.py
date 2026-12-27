@@ -41,8 +41,10 @@ CONFIG_PATH = os.path.join(APP_DIR, "macro_config.json")
 
 def load_config():
     cfg = {
-        "threshold": 0.72,
-        "cooldown": 0.05,
+        "threshold": 0.82,
+        "fishing_threshold": 0.08,
+        "fishing_cooldown": 0.08,
+        "cooldown": 0.25,
         "scan_delay": 0.01,
         "log_interval": 1.0,
         "verbose_scores": True,
@@ -77,7 +79,16 @@ IMG = {
     "fight": "capture_85c70d80.png",
     "btn_3": "capture_66adae26.png",
     "redeploy": "capture_f132e191.png",
+    "fishing_start": "1798396549271.jpg",
+    "fishing_wait": "1798396548150.jpg",
 }
+
+FISHING_KEYS = ("fishing_start", "fishing_wait")
+BTN_KEY_MAP = (
+    ("btn_1", "1"),
+    ("btn_2", "2"),
+    ("btn_3", "3"),
+)
 
 
 def load_templates():
@@ -137,6 +148,8 @@ def screen_diff_ratio(prev_gray, curr_gray):
 def main():
     cfg = load_config()
     threshold = float(cfg.get("threshold", 0.72))
+    fishing_threshold = float(cfg.get("fishing_threshold", min(threshold, 0.68)))
+    fishing_cooldown = float(cfg.get("fishing_cooldown", 0.8))
     cooldown = float(cfg.get("cooldown", 0.25))
     scan_delay = float(cfg.get("scan_delay", 0.01))
     log_interval = float(cfg.get("log_interval", 1.0))
@@ -148,7 +161,8 @@ def main():
 
     tpls = load_templates()
     log(
-        f"[설정] threshold={threshold}, cooldown={cooldown}, scan_delay={scan_delay}, "
+        f"[설정] threshold={threshold}, fishing_threshold={fishing_threshold}, "
+        f"fishing_cooldown={fishing_cooldown}, cooldown={cooldown}, scan_delay={scan_delay}, "
         f"log_interval={log_interval}, choice_keys={choice_keys}, "
         f"verify_delay={verify_delay}, diff_threshold={diff_threshold}, retry_wait={retry_wait}"
     )
@@ -157,12 +171,22 @@ def main():
     running = False
     block_until = 0.0
     last_action = 0.0
+    last_fishing_action = 0.0
     last_score_log = 0.0
-    choice_idx = 0
-    consecutive_no_change = 0
+    bar_idx = 0
+    bar_no_change = 0
+    btn_idx = 0
+    btn_no_change = 0
     prev_f8 = False
     prev_f9 = False
     prev_esc = False
+
+    def reset_fallback_state():
+        nonlocal bar_idx, bar_no_change, btn_idx, btn_no_change
+        bar_idx = 0
+        bar_no_change = 0
+        btn_idx = 0
+        btn_no_change = 0
 
     while True:
         trig_f8, prev_f8 = key_pressed_edge(VK_F8, prev_f8)
@@ -178,9 +202,9 @@ def main():
             if running:
                 block_until = 0.0
                 last_action = 0.0
+                last_fishing_action = 0.0
                 last_score_log = 0.0
-                choice_idx = 0
-                consecutive_no_change = 0
+                reset_fallback_state()
                 log("[토글] F8 입력됨 -> 실행 중 (RUNNING)")
             else:
                 log("[토글] F8 입력됨 -> 일시정지 (PAUSED)")
@@ -196,9 +220,6 @@ def main():
         now = time.perf_counter()
         if now < block_until:
             time.sleep(0.05)
-            continue
-        if now - last_action < cooldown:
-            time.sleep(0.001)
             continue
 
         screen = grab_screen_gray()
@@ -220,13 +241,33 @@ def main():
             log(f"[점수] 최고 {best_str} || {format_scores(raw_scores)}")
             last_score_log = now
 
+        # 최우선: 낚시 시작 / 당기기 화면 감지 시 무조건 '1' 키 입력
+        fishing_hits = [
+            (k, matches[k][2])
+            for k in FISHING_KEYS
+            if matches.get(k) and matches[k][2] >= fishing_threshold
+        ]
+        if fishing_hits:
+            if now - last_fishing_action >= fishing_cooldown:
+                detail = ", ".join(f"{k}={score:.3f}" for k, score in fishing_hits)
+                log(f"[낚시] 감지 -> 키 '1' 입력 ({detail})")
+                pyautogui.press("1")
+                reset_fallback_state()
+                last_fishing_action = time.perf_counter()
+                last_action = last_fishing_action
+            time.sleep(scan_delay)
+            continue
+
+        if now - last_action < cooldown:
+            time.sleep(0.001)
+            continue
+
         # 1순위: 혼자도전 클릭
         m = matches.get("solo")
         if m and m[2] >= threshold:
             log(f"[액션] 1순위 click solo ({m[2]:.3f}) @ ({m[0]}, {m[1]})")
             pyautogui.click(m[0], m[1])
-            choice_idx = 0
-            consecutive_no_change = 0
+            reset_fallback_state()
             last_action = time.perf_counter()
             continue
 
@@ -237,54 +278,85 @@ def main():
             if m and m[2] >= threshold:
                 log(f"[액션] 2순위 key '1' by {key} ({m[2]:.3f})")
                 pyautogui.press("1")
-                choice_idx = 0
-                consecutive_no_change = 0
+                reset_fallback_state()
                 last_action = time.perf_counter()
                 acted = True
                 break
         if acted:
             continue
 
-        # 3순위 / 5순위 공통 판정: 긴 바 또는 회색 1·2·3 감지 시 폴백 키 입력
+        # 3순위: 초록긴바 / 파란긴바 감지 시 폴백 키 입력
         m_green = matches.get("bar_green")
         m_blue = matches.get("bar_blue")
         has_bar = bool((m_green and m_green[2] >= threshold) or (m_blue and m_blue[2] >= threshold))
-        has_btn = any(matches.get(k) and matches[k][2] >= threshold for k in ("btn_1", "btn_2", "btn_3"))
-
-        # 4순위: 천지창조 카드 클릭
-        m = matches.get("creation")
-        if m and m[2] >= threshold:
-            log(f"[액션] 4순위 click creation ({m[2]:.3f}) @ ({m[0]}, {m[1]})")
-            pyautogui.click(m[0], m[1])
-            choice_idx = 0
-            consecutive_no_change = 0
-            last_action = time.perf_counter()
-            continue
-
-        if has_bar or has_btn:
-            reason = "3순위 bar" if has_bar else "5순위 fallback"
-            key_to_press = choice_keys[choice_idx % len(choice_keys)]
+        if has_bar:
+            key_to_press = choice_keys[bar_idx % len(choice_keys)]
             pyautogui.press(key_to_press)
             time.sleep(verify_delay)
             after_gray = grab_screen_gray()
             changed = screen_diff_ratio(screen, after_gray)
 
             if changed >= diff_threshold:
-                log(f"[액션] {reason} '{key_to_press}' 반영됨 (diff={changed:.4f}) -> 1번/1순위부터 재인식")
-                choice_idx = 0
-                consecutive_no_change = 0
+                log(f"[액션] 3순위 bar '{key_to_press}' 반영됨 (diff={changed:.4f}) -> 처음부터 재인식")
+                reset_fallback_state()
                 last_action = time.perf_counter()
                 continue
 
-            consecutive_no_change += 1
-            log(f"[폴백] {reason} '{key_to_press}' 무반응 (diff={changed:.4f}) -> 다음 번호 준비")
-            if consecutive_no_change >= len(choice_keys):
-                choice_idx = 0
-                consecutive_no_change = 0
+            bar_no_change += 1
+            log(f"[폴백] 3순위 bar '{key_to_press}' 무반응 (diff={changed:.4f}) -> 다음 번호 준비")
+            if bar_no_change >= len(choice_keys):
+                bar_idx = 0
+                bar_no_change = 0
                 block_until = time.perf_counter() + retry_wait
                 log(f"[대기] {choice_keys} 모두 무반응 -> {retry_wait:.1f}초 후 1번부터 재시도")
             else:
-                choice_idx = (choice_idx + 1) % len(choice_keys)
+                bar_idx = (bar_idx + 1) % len(choice_keys)
+                last_action = time.perf_counter()
+            continue
+
+        # 4순위: 천지창조 카드 클릭
+        m = matches.get("creation")
+        if m and m[2] >= threshold:
+            log(f"[액션] 4순위 click creation ({m[2]:.3f}) @ ({m[0]}, {m[1]})")
+            pyautogui.click(m[0], m[1])
+            reset_fallback_state()
+            last_action = time.perf_counter()
+            continue
+
+        # 5순위: 실제로 보이는 1·2·3 버튼 이미지만 순서대로 폴백 입력
+        visible_btn_keys = [
+            key_num
+            for tpl_key, key_num in BTN_KEY_MAP
+            if matches.get(tpl_key) and matches[tpl_key][2] >= threshold
+        ]
+        if visible_btn_keys:
+            key_to_press = visible_btn_keys[btn_idx % len(visible_btn_keys)]
+            pyautogui.press(key_to_press)
+            time.sleep(verify_delay)
+            after_gray = grab_screen_gray()
+            changed = screen_diff_ratio(screen, after_gray)
+
+            if changed >= diff_threshold:
+                log(
+                    f"[액션] 5순위 버튼 {visible_btn_keys} 중 '{key_to_press}' 반영됨 "
+                    f"(diff={changed:.4f}) -> 처음부터 재인식"
+                )
+                reset_fallback_state()
+                last_action = time.perf_counter()
+                continue
+
+            btn_no_change += 1
+            log(
+                f"[폴백] 5순위 버튼 {visible_btn_keys} 중 '{key_to_press}' 무반응 "
+                f"(diff={changed:.4f}) -> 다음 버튼 준비"
+            )
+            if btn_no_change >= len(visible_btn_keys):
+                btn_idx = 0
+                btn_no_change = 0
+                block_until = time.perf_counter() + retry_wait
+                log(f"[대기] {visible_btn_keys} 모두 무반응 -> {retry_wait:.1f}초 후 재시도")
+            else:
+                btn_idx = (btn_idx + 1) % len(visible_btn_keys)
                 last_action = time.perf_counter()
             continue
 
