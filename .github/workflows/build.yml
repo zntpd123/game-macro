@@ -1,0 +1,21 @@
+name: Build Macro EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install pyinstaller pyautogui opencv-python numpy pillow
+      - run: pyinstaller --noconfirm --onefile --name GameMacro auto_pixel_macro.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameMacro-win64
+          path: dist/GameMacro.exe
