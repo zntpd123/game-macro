@@ -1,6 +1,6 @@
 {
   "screen": { "width": 1920, "height": 1080, "dpi_scale": 100 },
-  "threshold": 0.80,
+  "threshold": 0.60,
   "cooldown": 0.05,
   "scan_delay": 0.005,
   "mint_threshold": 0.08,
