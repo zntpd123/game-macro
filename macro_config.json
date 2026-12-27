@@ -1,13 +1,9 @@
 {
-  "screen": { "width": 1920, "height": 1080, "dpi_scale": 100 },
-  "threshold": 0.72,
-  "cooldown": 0.05,
-  "scan_delay": 0.005,
-  "mint_threshold": 0.08,
-  "priority": [
-    "solo_challenge_click",
-    "mint_buttons_press_1",
-    "choice_1_press_1_or_choice_2_click",
-    "skill_card_click"
-  ]
+  "threshold": 0.62,
+  "cooldown": 0.25,
+  "scan_delay": 0.01,
+  "log_interval": 1.0,
+  "verbose_scores": true,
+  "choice_keys": ["1", "2", "3"],
+  "key_gap": 0.12
 }
