@@ -41,13 +41,15 @@ CONFIG_PATH = os.path.join(APP_DIR, "macro_config.json")
 
 def load_config():
     cfg = {
-        "threshold":0.62,
+        "threshold": 0.72,
         "cooldown": 0.05,
-        "scan_delay": 0.001,
+        "scan_delay": 0.01,
         "log_interval": 1.0,
         "verbose_scores": True,
         "choice_keys": ["1", "2", "3"],
-        "key_gap": 0.12,
+        "verify_delay": 0.25,
+        "diff_threshold": 0.015,
+        "retry_wait": 0.5,
     }
     if os.path.exists(CONFIG_PATH):
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -125,12 +127,11 @@ def format_scores(scores):
     return " | ".join(parts)
 
 
-def press_sequence(keys, gap=0.12, label=""):
-    for k in keys:
-        pyautogui.press(k)
-        time.sleep(gap)
-    if label:
-        log(f"[액션] 시퀀스 키 입력 {keys} ({label})")
+def screen_diff_ratio(prev_gray, curr_gray):
+    if prev_gray is None or curr_gray is None or prev_gray.shape != curr_gray.shape:
+        return 1.0
+    diff = cv2.absdiff(prev_gray, curr_gray)
+    return float(np.mean(diff)) / 255.0
 
 
 def main():
@@ -140,19 +141,25 @@ def main():
     scan_delay = float(cfg.get("scan_delay", 0.01))
     log_interval = float(cfg.get("log_interval", 1.0))
     verbose_scores = bool(cfg.get("verbose_scores", True))
-    choice_keys = [str(k) for k in cfg.get("choice_keys", ["1", "2", "3"])]
-    key_gap = float(cfg.get("key_gap", 0.12))
+    choice_keys = [str(k) for k in cfg.get("choice_keys", ["1", "2", "3"])] or ["1", "2", "3"]
+    verify_delay = float(cfg.get("verify_delay", 0.25))
+    diff_threshold = float(cfg.get("diff_threshold", 0.015))
+    retry_wait = float(cfg.get("retry_wait", 1.5))
 
     tpls = load_templates()
     log(
         f"[설정] threshold={threshold}, cooldown={cooldown}, scan_delay={scan_delay}, "
-        f"log_interval={log_interval}, choice_keys={choice_keys}, key_gap={key_gap}"
+        f"log_interval={log_interval}, choice_keys={choice_keys}, "
+        f"verify_delay={verify_delay}, diff_threshold={diff_threshold}, retry_wait={retry_wait}"
     )
     log("대기 중: [F8] 시작/정지 토글 / [F9] 일시정지 / [ESC] 종료 (비상: 마우스 좌상단)")
 
     running = False
+    block_until = 0.0
     last_action = 0.0
     last_score_log = 0.0
+    choice_idx = 0
+    consecutive_no_change = 0
     prev_f8 = False
     prev_f9 = False
     prev_esc = False
@@ -169,8 +176,11 @@ def main():
         if trig_f8:
             running = not running
             if running:
+                block_until = 0.0
                 last_action = 0.0
                 last_score_log = 0.0
+                choice_idx = 0
+                consecutive_no_change = 0
                 log("[토글] F8 입력됨 -> 실행 중 (RUNNING)")
             else:
                 log("[토글] F8 입력됨 -> 일시정지 (PAUSED)")
@@ -184,6 +194,9 @@ def main():
             continue
 
         now = time.perf_counter()
+        if now < block_until:
+            time.sleep(0.05)
+            continue
         if now - last_action < cooldown:
             time.sleep(0.001)
             continue
@@ -212,6 +225,8 @@ def main():
         if m and m[2] >= threshold:
             log(f"[액션] 1순위 click solo ({m[2]:.3f}) @ ({m[0]}, {m[1]})")
             pyautogui.click(m[0], m[1])
+            choice_idx = 0
+            consecutive_no_change = 0
             last_action = time.perf_counter()
             continue
 
@@ -222,35 +237,55 @@ def main():
             if m and m[2] >= threshold:
                 log(f"[액션] 2순위 key '1' by {key} ({m[2]:.3f})")
                 pyautogui.press("1")
+                choice_idx = 0
+                consecutive_no_change = 0
                 last_action = time.perf_counter()
                 acted = True
                 break
         if acted:
             continue
 
-        # 3순위: 초록긴바 / 파란긴바 감지 시 1 -> 2 -> 3 순서로 키 입력
+        # 3순위 / 5순위 공통 판정: 긴 바 또는 회색 1·2·3 감지 시 폴백 키 입력
         m_green = matches.get("bar_green")
         m_blue = matches.get("bar_blue")
-        has_green = bool(m_green and m_green[2] >= threshold)
-        has_blue = bool(m_blue and m_blue[2] >= threshold)
-        if has_green or has_blue:
-            bar_info = f"green={m_green[2]:.3f}" if has_green else f"blue={m_blue[2]:.3f}"
-            press_sequence(choice_keys, gap=key_gap, label=f"3순위 bar {bar_info}")
-            last_action = time.perf_counter()
-            continue
+        has_bar = bool((m_green and m_green[2] >= threshold) or (m_blue and m_blue[2] >= threshold))
+        has_btn = any(matches.get(k) and matches[k][2] >= threshold for k in ("btn_1", "btn_2", "btn_3"))
 
         # 4순위: 천지창조 카드 클릭
         m = matches.get("creation")
         if m and m[2] >= threshold:
             log(f"[액션] 4순위 click creation ({m[2]:.3f}) @ ({m[0]}, {m[1]})")
             pyautogui.click(m[0], m[1])
+            choice_idx = 0
+            consecutive_no_change = 0
             last_action = time.perf_counter()
             continue
 
-        # 5순위: 회색 1·2·3 중 하나라도 잡히면 1 -> 2 -> 3 순서로 키 입력
-        if any(matches.get(k) and matches[k][2] >= threshold for k in ("btn_1", "btn_2", "btn_3")):
-            press_sequence(choice_keys, gap=key_gap, label="5순위 fallback")
-            last_action = time.perf_counter()
+        if has_bar or has_btn:
+            reason = "3순위 bar" if has_bar else "5순위 fallback"
+            key_to_press = choice_keys[choice_idx % len(choice_keys)]
+            pyautogui.press(key_to_press)
+            time.sleep(verify_delay)
+            after_gray = grab_screen_gray()
+            changed = screen_diff_ratio(screen, after_gray)
+
+            if changed >= diff_threshold:
+                log(f"[액션] {reason} '{key_to_press}' 반영됨 (diff={changed:.4f}) -> 1번/1순위부터 재인식")
+                choice_idx = 0
+                consecutive_no_change = 0
+                last_action = time.perf_counter()
+                continue
+
+            consecutive_no_change += 1
+            log(f"[폴백] {reason} '{key_to_press}' 무반응 (diff={changed:.4f}) -> 다음 번호 준비")
+            if consecutive_no_change >= len(choice_keys):
+                choice_idx = 0
+                consecutive_no_change = 0
+                block_until = time.perf_counter() + retry_wait
+                log(f"[대기] {choice_keys} 모두 무반응 -> {retry_wait:.1f}초 후 1번부터 재시도")
+            else:
+                choice_idx = (choice_idx + 1) % len(choice_keys)
+                last_action = time.perf_counter()
             continue
 
         time.sleep(scan_delay)
