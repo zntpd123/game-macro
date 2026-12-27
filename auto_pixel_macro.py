@@ -38,17 +38,18 @@ def resolve_asset(filename):
 
 
 IMG = {
-    "solo": "1000015179.png",
-    "redeploy": "1000015206.png",
-    "cont_1": "1000015175.png",
-    "cont_2": "1000015190.png",
-    "skill_btn": "1000015185.png",
-    "explore": "1000015207.png",
-    "skill_card": "1000015204.png",
-    "bar_mint": "1000015180.png",
-    "bar_blue": "1000015188.png",
-    "badge_1": "1000015208.png",
-    "badge_2": "1000015209.png",
+    "explore": "capture_4cc68d80.png",     # 1. 탐색
+    "solo": "capture_d8427df4.png",        # 2. 혼자도전
+    "skill": "capture_7bfabb22.png",       # 3. 기술
+    "creation": "capture_95c33ef8.png",    # 4. 천지창조
+    "cont": "capture_e583a9fe.png",        # 5. 계속
+    "bar_green": "capture_2e4f7cc2.png",   # 6. 초록긴바
+    "bar_blue": "capture_6eb8e9af.png",    # 7. 파란긴바
+    "btn_1": "capture_f880601c.png",       # 8. 1번버튼 회색
+    "btn_2": "capture_f8a38b32.png",       # 9. 2번버튼 회색
+    "fight": "capture_85c70d80.png",       # 10. 맞서 싸운다 (1키패드)
+    "btn_3": "capture_66adae26.png",       # 11. 3번버튼 회색
+    "redeploy": "capture_f132e191.png",    # 12. 복귀 후 같은 지역 재출동
 }
 
 
@@ -102,16 +103,16 @@ def main():
 
         screen = grab_screen_gray()
 
-        # 1순위: 혼자 도전 최우선 클릭
+        # 1순위: 혼자도전 클릭
         m = find_match(screen, tpls["solo"], threshold)
         if m:
             pyautogui.click(m[0], m[1])
             last_action = time.perf_counter()
             continue
 
-        # 2순위: 재출동 / 계속 / 기술 / 탐색 -> '1' 키
+        # 2순위: 탐색 / 재출동 / 기술 / 맞서 싸운다 / 계속 -> '1' 키
         acted = False
-        for key in ("redeploy", "cont_1", "cont_2", "skill_btn", "explore"):
+        for key in ("explore", "redeploy", "skill", "fight", "cont"):
             m = find_match(screen, tpls[key], threshold)
             if m:
                 pyautogui.press("1")
@@ -121,31 +122,38 @@ def main():
         if acted:
             continue
 
-        # 3순위: 선택지 분기
-        mint_bar = find_match(screen, tpls["bar_mint"], threshold)
-        if mint_bar:
-            pyautogui.press("1")
-            last_action = time.perf_counter()
-            continue
-
+        # 3순위: 초록긴바 / 파란긴바 감지 시 회색 1 -> 2 -> 3 순서로 클릭
+        green_bar = find_match(screen, tpls["bar_green"], threshold)
         blue_bar = find_match(screen, tpls["bar_blue"], threshold)
-        b2 = find_match(screen, tpls["badge_2"], threshold)
-        if blue_bar and b2:
-            pyautogui.click(b2[0], b2[1])
-            last_action = time.perf_counter()
-            continue
+        if green_bar or blue_bar:
+            clicked_btn = False
+            for key in ("btn_1", "btn_2", "btn_3"):
+                m = find_match(screen, tpls[key], threshold)
+                if m:
+                    pyautogui.click(m[0], m[1])
+                    last_action = time.perf_counter()
+                    clicked_btn = True
+                    break
+            if clicked_btn:
+                continue
 
-        b1 = find_match(screen, tpls["badge_1"], threshold)
-        if b1 and not b2:
-            pyautogui.press("1")
-            last_action = time.perf_counter()
-            continue
-
-        # 4순위: 천지창조 부적 카드 클릭
-        m = find_match(screen, tpls["skill_card"], threshold)
+        # 4순위: 천지창조 카드 클릭 (회색 1·2·3보다 우선)
+        m = find_match(screen, tpls["creation"], threshold)
         if m:
             pyautogui.click(m[0], m[1])
             last_action = time.perf_counter()
+            continue
+
+        # 5순위: 회색 1 -> 2 -> 3 순서 폴백 클릭
+        clicked_fallback = False
+        for key in ("btn_1", "btn_2", "btn_3"):
+            m = find_match(screen, tpls[key], threshold)
+            if m:
+                pyautogui.click(m[0], m[1])
+                last_action = time.perf_counter()
+                clicked_fallback = True
+                break
+        if clicked_fallback:
             continue
 
         time.sleep(scan_delay)
